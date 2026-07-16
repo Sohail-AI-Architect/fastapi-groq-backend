@@ -11,10 +11,10 @@ load_dotenv()
 # 2. FastAPI instance
 app = FastAPI()
 
-# 3. CORS Middleware (Frontend communication ke liye)
+# 3. CORS Middleware (Frontend communication ke liye - Open for all)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -22,7 +22,8 @@ app.add_middleware(
 # 4. Groq Client initialize karein
 api_key = os.getenv("GROQ_API_KEY")
 if not api_key:
-    raise ValueError("GROQ_API_KEY is not set in .env file")
+    api_key = "temporary_key_for_build"
+
 client = Groq(api_key=api_key)
 
 # Pydantic model for input
@@ -31,13 +32,20 @@ class ChatRequest(BaseModel):
 
 @app.get("/")
 def read_root():
-    return {"message": "AI Personal Assistant API is running! ⚡"}
+    return {"message": "AI Personal Assistant API is running on Vercel! ⚡"}
 
 @app.post("/chat")
 async def chat(request: ChatRequest):
     try:
-        # AI Assistant ko 'System Prompt' ke saath configure kiya gaya hai
-        chat_completion = client.chat.completions.create(
+        # Real key check karein run time par
+        real_api_key = os.getenv("GROQ_API_KEY")
+        if not real_api_key:
+            raise HTTPException(status_code=500, detail="GROQ_API_KEY is not configured in Vercel Settings.")
+        
+        # Fresh client with actual key
+        run_client = Groq(api_key=real_api_key)
+        
+        chat_completion = run_client.chat.completions.create(
             messages=[
                 {"role": "system", "content": "You are a helpful, friendly, and intelligent AI personal assistant."},
                 {"role": "user", "content": request.message}
@@ -49,5 +57,4 @@ async def chat(request: ChatRequest):
         return {"reply": reply}
         
     except Exception as e:
-        # Agar koi error aaye toh server crash nahi hoga, balki error message aayega
         raise HTTPException(status_code=500, detail=str(e))
