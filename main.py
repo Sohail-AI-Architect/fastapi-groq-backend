@@ -50,7 +50,7 @@ async def chat(request: ChatRequest):
                 {"role": "system", "content": "You are a helpful, friendly, and intelligent AI personal assistant."},
                 {"role": "user", "content": request.message}
             ],
-            model="llama-3.3-70b-versatile",
+            model=os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b"),
         )
         
         reply = chat_completion.choices[0].message.content
