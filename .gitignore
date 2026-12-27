@@ -3,3 +3,11 @@ __pycache__/
 *.pyc
 .venv/
 .python-version
+
+# Local configuration and generated files
+.env.*
+!.env.example
+node_modules/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
