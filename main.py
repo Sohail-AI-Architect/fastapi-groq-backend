@@ -1,9 +1,14 @@
-from fastapi import FastAPI, HTTPException
+from collections import deque
+from threading import Lock
+from time import monotonic
+from uuid import uuid4
+
+from fastapi import Request, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import os
 from dotenv import load_dotenv
 from groq import Groq
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # 1. Environment variables load karein
 load_dotenv()
@@ -31,49 +36,52 @@ How to respond:
 - Keep the conversation focused on tea, brewing, pairings, and tea culture; politely redirect unrelated requests back to tea."""
 
 # 3. CORS Middleware (Frontend communication ke liye - Open for all)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+origins = [s.strip() for s in os.getenv("ALLOWED_ORIGINS", "").split(",")
+           if s.strip() and "*" not in s]
+app.add_middleware(CORSMiddleware, allow_origins=origins,
+                   allow_methods=["POST", "GET"], allow_headers=["Content-Type"])
 
-# 4. Groq Client initialize karein
-api_key = os.getenv("GROQ_API_KEY")
-if not api_key:
-    api_key = "temporary_key_for_build"
+recent = deque()
+lock = Lock()
 
-client = Groq(api_key=api_key)
 
-# Pydantic model for input
+def check_quota(address):
+    with lock:
+        now = monotonic()
+        while recent and recent[0][0] <= now - 60:
+            recent.popleft()
+        if len(recent) >= 300 or sum(key == address for _, key in recent) >= 10:
+            raise HTTPException(429, "Please retry later", headers={"Retry-After": "60"})
+        recent.append((now, address))
+
+
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=2000, pattern=r"\S")
+
 
 @app.get("/")
 def read_root():
-    return {"message": "AI Personal Assistant API is running on Vercel! ⚡"}
+    return {"message": "ChaiCraft API is running"}
+
 
 @app.post("/chat")
-async def chat(request: ChatRequest):
+def chat(request: ChatRequest, http: Request):
+    check_quota(http.client.host if http.client else "unknown")
+    request_id = uuid4().hex
+    error = {"message": "Chat temporarily unavailable", "request_id": request_id}
+    api_key = os.getenv("GROQ_API_KEY")
+    if not api_key:
+        raise HTTPException(503, detail=error)
     try:
-        # Real key check karein run time par
-        real_api_key = os.getenv("GROQ_API_KEY")
-        if not real_api_key:
-            raise HTTPException(status_code=500, detail="GROQ_API_KEY is not configured in Vercel Settings.")
-        
-        # Fresh client with actual key
-        run_client = Groq(api_key=real_api_key)
-        
-        chat_completion = run_client.chat.completions.create(
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": request.message}
-            ],
-            model=os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b"),
-        )
-        
-        reply = chat_completion.choices[0].message.content
-        return {"reply": reply}
-        
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        with Groq(api_key=api_key, timeout=20, max_retries=0) as client:
+            response = client.chat.completions.create(
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": request.message},
+                ],
+                model=os.getenv("GROQ_MODEL") or "qwen/qwen3.8-27b",
+                max_completion_tokens=600,
+            )
+            return {"reply": response.choices[0].message.content}
+    except Exception:
+        raise HTTPException(502, detail=error) from None
